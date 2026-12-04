@@ -1,0 +1,7 @@
+{
+  "tpAccept": { "nicks": ["TwojNick", "KolegaNick"], "perMinute": 6 },
+  "tpaSend": { "perMinute": 6 },
+  "kitDeliver": { "nicks": ["TwojNick"], "kits": ["pvp", "elytra"], "perMinute": 3 },
+  "control": { "allowRestart": true },
+  "msg": { "perMinute": 10 }
+}

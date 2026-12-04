@@ -1,24 +1,23 @@
-// Worker bota (Mineflayer). Każda akcja z panelu przechodzi przez guard.authorize().
 import { parentPort, workerData } from "node:worker_threads";
 import mineflayer from "mineflayer";
 import { loadPolicy, authorize } from "./guard.js";
 import { extractCaptchaLink, safeLink } from "./captchaLink.js";
 import { createLobby, makeReadyMatcher } from "./lobby.js";
+import { loadKitbotConfig } from "./kitbotConfig.js";
+import { createKitbot } from "./kitbot.js";
+import { installPathfinder, makeGoTo } from "./kitMovement.js";
 
-const { bot: cfg, policyPath } = workerData;
+const { bot: cfg, policyPath, kitbotPath } = workerData;
 const policy = loadPolicy(policyPath);
-const post = (m) => parentPort.postMessage(m);
+const post = (m) => parentPort?.postMessage(m);
 const log = (line) => post({ t: "log", line: String(line).slice(0, 500) });
 
-// Dopasuj do realnego komunikatu serwera! Pierwsza grupa = nick.
 const TP_REQUEST = new RegExp(process.env.TP_REQUEST_REGEX ?? "^(\\w{1,16}) (?:wants to teleport to you|has requested to teleport to you)", "i");
-// Link captcha z CZATU akceptujemy tylko z zaufanych hostów (CAPTCHA_LINK_HOSTS=host1,host2).
 const LINK_HOSTS = (process.env.CAPTCHA_LINK_HOSTS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
-
 const pw = process.env[`BOT_${cfg.name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_PASSWORD`];
 if (!pw) { log(`Brak hasła BOT_${cfg.name.toUpperCase()}_PASSWORD w .env`); post({ t: "fatal" }); process.exit(1); }
 
-const REGISTER_EMAIL = (process.env.REGISTER_EMAIL ?? "").trim();   // opcjonalnie: /register <email> <email>
+const REGISTER_EMAIL = (process.env.REGISTER_EMAIL ?? "").trim();
 const isMainServerMsg = makeReadyMatcher(process.env.READY_CHAT_REGEX || undefined);
 const MAIN_DIFFICULTY = (process.env.MAIN_SERVER_DIFFICULTY ?? "hard").toLowerCase();
 const num = (k, d) => (Number.isFinite(Number(process.env[k])) && process.env[k] ? Number(process.env[k]) : d);
@@ -27,8 +26,10 @@ let loggedIn = false;
 let linkSent = false;
 let registerSent = false;
 let loginSent = false;
+let kitbot = null;
 
 const bot = mineflayer.createBot({ host: cfg.host, port: cfg.port, username: cfg.username, auth: "offline", hideErrors: false });
+installPathfinder(bot);
 
 function status() {
   const e = bot.entity;
@@ -38,6 +39,7 @@ function status() {
     loggedIn,
   });
 }
+
 const lobby = createLobby({
   bot, log,
   onReady: () => { status(); startKitbot(); },
@@ -49,8 +51,11 @@ const lobby = createLobby({
 const statusTimer = setInterval(status, 2000);
 
 function startKitbot() {
-  // TODO: tutaj uruchom logikę kitbota/stasha z repo (scanner skrzyń, dostawy) - bot jest już na głównym serwerze
-  log("[kit] bot gotowy na głównym serwerze");
+  if (kitbot) return;
+  const kitCfg = loadKitbotConfig(kitbotPath);
+  if (!kitCfg) { log("[kit] konfiguracja kitbota wyłączona (brak lub enabled=false)"); return; }
+  kitbot = createKitbot({ bot, log, config: kitCfg, goTo: makeGoTo(bot) });
+  kitbot.start();
 }
 
 function sendLink(link, source) {
@@ -60,15 +65,14 @@ function sendLink(link, source) {
   post({ t: "captcha-link", url: link.url, host: link.host, hint: link.hint });
 }
 
-// Ekran z linkiem captcha = rozłączenie (kick) przy wejściu / gdy captcha wymagana.
 function onKick(reason) {
   const link = extractCaptchaLink(reason);
   log(`kicked: ${link.hint}`);
   sendLink(link, "kick");
 }
 bot.on("kicked", onKick);
-bot._client.on("disconnect", (p) => onKick(p?.reason ?? p));      // faza login
-bot._client.on("kick_disconnect", (p) => onKick(p?.reason ?? p)); // faza play
+bot._client.on("disconnect", (p) => onKick(p?.reason ?? p));
+bot._client.on("kick_disconnect", (p) => onKick(p?.reason ?? p));
 
 bot.on("spawn", () => {
   log("spawn"); status();
@@ -82,7 +86,6 @@ bot.on("spawn", () => {
   }
 });
 
-// Główny serwer = respawn ze światem o oczekiwanej trudności (domyślnie hard)
 bot.on("respawn", () => {
   if (String(bot.game?.difficulty).toLowerCase() === MAIN_DIFFICULTY) lobby.markReady("respawn");
 });
@@ -90,47 +93,45 @@ bot.on("death", () => { log("bot zginął, respawn"); try { bot.respawn(); } cat
 
 bot.on("messagestr", (msg) => {
   log(msg);
-
+  kitbot?.handleLine(msg);
   if (isMainServerMsg(msg)) lobby.markReady("czat: playing on worker");
-
   if (!loggedIn && /you are now logged in|successful(ly)? logged|zalogowano/i.test(msg)) {
-    loggedIn = true; log("zalogowano");
-    lobby.scheduleStart("potwierdzenie logowania");
+    loggedIn = true; log("zalogowano"); lobby.scheduleStart("potwierdzenie logowania");
   }
-
-  // link captcha z czatu: tylko jeśli host jest na liście zaufanych
   if (LINK_HOSTS.length && /captcha/i.test(msg)) {
     const link = extractCaptchaLink(msg);
     if (link.url && LINK_HOSTS.includes(new URL(safeLink(link.url)).hostname.toLowerCase())) sendLink(link, "czat");
   }
-
-  // auto-akceptacja teleportu TYLKO od nicków z polityki
   const m = TP_REQUEST.exec(msg);
   if (m) {
     const r = authorize({ type: "tpAccept", nick: m[1] }, policy);
-    if (r.ok) bot.chat(r.command);
-    else log(`[guard] odrzucono TP od ${m[1]}: ${r.reason}`);
+    if (r.ok) bot.chat(r.command); else log(`[guard] odrzucono TP od ${m[1]}: ${r.reason}`);
   }
 });
 
 async function deliverKit(a) {
-  // TODO: podłącz istniejącą logikę dostawy kitów/stashy z repo eksses/minecraft-kit-bot
-  log(`[kit] zlecono ${a.kit} -> ${a.nick} (podłącz logikę dostawy)`);
+  if (!lobby.isReady) return { ok: false, detail: "bot nie jest gotowy na głównym serwerze" };
+  if (!kitbot) return { ok: false, detail: "kitbot nie jest skonfigurowany" };
+  return kitbot.enqueue({ nick: a.nick, kit: a.kit, count: undefined, source: "panel" });
 }
 
-parentPort.on("message", async (m) => {
+parentPort?.on("message", async (m) => {
   const reply = (ok, detail) => m.reqId && post({ t: "result", reqId: m.reqId, ok, detail });
-
-  if (m.t === "stop") { clearInterval(statusTimer); lobby.stop(); try { bot.quit(); } catch {} setTimeout(() => process.exit(0), 500); return; }
-
+  if (m.t === "stop") {
+    clearInterval(statusTimer); kitbot?.stop(); lobby.stop();
+    try { bot.quit(); } catch {} setTimeout(() => process.exit(0), 500); return;
+  }
   if (m.t === "action") {
     const r = authorize(m.action, policy);
     if (!r.ok) { log(`[guard] odmowa: ${r.reason}`); return reply(false, r.reason); }
     if (r.command) bot.chat(r.command);
-    if (m.action.type === "kitDeliver") await deliverKit(m.action);
+    if (m.action.type === "kitDeliver") {
+      const result = await deliverKit(m.action);
+      return reply(result.ok, result.detail);
+    }
     return reply(true, r.command ?? m.action.type);
   }
 });
 
 bot.on("error", (e) => log(`error: ${e.message}`));
-bot.on("end", (why) => { clearInterval(statusTimer); lobby.stop(); post({ t: "ended", why: String(why) }); setTimeout(() => process.exit(0), 200); });
+bot.on("end", (why) => { clearInterval(statusTimer); kitbot?.stop(); lobby.stop(); post({ t: "ended", why: String(why) }); setTimeout(() => process.exit(0), 200); });

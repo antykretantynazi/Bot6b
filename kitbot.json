@@ -1,0 +1,17 @@
+{
+  "enabled": false,
+  "kits": {},
+  "whitelist": [],
+  "cleaning": { "zone": { "x": 0, "y": 64, "z": 0 }, "holdMs": 1000 },
+  "timing": {
+    "plateWaitMs": 3000,
+    "repeatWaitMs": 1000,
+    "tpyTimeoutMs": 60000,
+    "tpaCooldownMs": 15000,
+    "killAfterTeleportMs": 5000,
+    "respawnTimeoutMs": 25000,
+    "teleportMinDistance": 10
+  },
+  "queueMax": 20,
+  "notify": true
+}

@@ -1,0 +1,26 @@
+{
+  "enabled": true,
+
+  "kits": {
+    "pvp":    { "plate": { "x": 100, "y": 64, "z": 200 }, "stepOff": { "x": 101, "y": 64, "z": 200 } },
+    "elytra": { "plate": { "x": 110, "y": 64, "z": 200 }, "stepOff": { "x": 111, "y": 64, "z": 200 } }
+  },
+
+  "whitelist": [
+    "TwojNick",
+    { "nick": "Kolega", "max": 5 }
+  ],
+
+  "cleaning": { "zone": { "x": 90, "y": 64, "z": 210 }, "holdMs": 1000 },
+
+  "timing": {
+    "plateWaitMs": 3000,
+    "repeatWaitMs": 1000,
+    "tpyTimeoutMs": 60000,
+    "tpaCooldownMs": 15000,
+    "killAfterTeleportMs": 5000
+  },
+
+  "queueMax": 20,
+  "notify": true
+}
